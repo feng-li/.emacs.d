@@ -34,7 +34,17 @@
 %\usefonttheme[onlymath]{serif}
 %\usefonttheme{professionalfonts}
 %\usefonttheme{structurebold}
-\usepackage{bm}
+\ifXeTeX
+  % Set only math fonts; keep the slide text and list markers unchanged.
+  \usefonttheme{professionalfonts}
+  \usepackage[math-style=TeX]{unicode-math}
+  \setmathfont{STIXTwoMath-Regular.otf}
+  \setoperatorfont{\symup}
+  \setmathfont[range=\smblkcircle]{latinmodern-math.otf}
+  \let\bm\symbfit
+\else
+  \usepackage{bm}
+\fi
 \usepackage{xurl}
 
 %% Color & Theme
