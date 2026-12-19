@@ -33,6 +33,7 @@
 (require 'cl-lib)
 (require 'auth-source)
 (require 'company)
+(require 'face-remap)
 (require 'ivy-pinyin-search)
 (require 'mail-extr)
 (require 'mml)
@@ -467,7 +468,8 @@ The range includes RFC-style continuation lines but not the `Subject:' label."
 (defun notmuch-custom--flycheck-message-checkable-ranges ()
   "Return buffer ranges that prose checkers should inspect.
 Only the Subject value and newly written body text are included.  Other mail
-headers, quoted replies, forwarding blocks, and MML control lines are omitted."
+headers, quoted replies, forwarding blocks, signature separators, and MML
+control lines are omitted."
   (save-restriction
     (widen)
     (let* ((body-start (notmuch-custom--message-body-start))
@@ -492,6 +494,7 @@ headers, quoted replies, forwarding blocks, and MML control lines are omitted."
                 (setq in-forward nil)))
              ((or (notmuch-custom--quoted-line-p)
                   (notmuch-custom--reply-attribution-line-p)
+                  (looking-at-p "--[ \t]*$")
                   (looking-at-p notmuch-custom--mml-marker-regexp)))
              (t
               (push (cons line-start line-end) ranges)))
@@ -509,25 +512,22 @@ headers, quoted replies, forwarding blocks, and MML control lines are omitted."
   "Mask non-authored mail text in checker input TEXT.
 Newlines and string length are preserved so diagnostics still map to the
 correct positions in the composition buffer."
-  (if (not (derived-mode-p 'notmuch-message-mode))
+  (if (or (not (derived-mode-p 'notmuch-message-mode))
+          (/= (length text) (- (point-max) (point-min))))
       text
-    (save-restriction
-      (widen)
-      ;; Both checker adapters normally return the entire buffer.  Avoid
-      ;; applying full-buffer offsets if a future adapter supplies a slice.
-      (if (/= (length text) (- (point-max) (point-min)))
-          text
-        (let ((filtered (copy-sequence text))
-              (origin (point-min)))
-          (cl-loop for index from 0 below (length filtered)
-                   unless (eq (aref filtered index) ?\n)
-                   do (aset filtered index ?\s))
-          (dolist (range (notmuch-custom--flycheck-message-checkable-ranges))
-            (let ((start (- (car range) origin))
-                  (end (- (cdr range) origin)))
-              (cl-loop for index from start below end
-                       do (aset filtered index (aref text index)))))
-          filtered)))))
+    ;; Character vectors allow replacing Unicode with ASCII regardless
+    ;; of how many bytes each original character occupied.
+    (let ((filtered (vconcat text))
+          (origin (point-min)))
+      (cl-loop for index from 0 below (length filtered)
+               unless (eq (aref filtered index) ?\n)
+               do (aset filtered index ?\s))
+      (dolist (range (notmuch-custom--flycheck-message-checkable-ranges))
+        (let ((start (max 0 (- (car range) origin)))
+              (end (min (length text) (- (cdr range) origin))))
+          (cl-loop for index from start below end
+                   do (aset filtered index (aref text index)))))
+      (concat filtered))))
 
 (defun notmuch-custom--filter-languagetool-results (results)
   "Keep only LanguageTool RESULTS for authored message text."
@@ -535,8 +535,25 @@ correct positions in the composition buffer."
       results
     (cl-remove-if-not
      (lambda (result)
-       (notmuch-custom--flycheck-message-position-checkable-p (car result)))
+       (let ((start (car result))
+             (properties (nthcdr 3 result)))
+         (and (notmuch-custom--flycheck-message-position-checkable-p start)
+              ;; Only offer a whitespace fix if it would actually replace a
+              ;; run of horizontal whitespace in the draft.
+              (or (not (equal (car-safe (plist-get properties :id))
+                              "WHITESPACE_RULE"))
+                  (let ((end (plist-get properties :end-pos)))
+                    (save-restriction
+                      (widen)
+                      (and (< start end) (<= end (point-max))
+                           (string-match-p "\\`[ \t]\\{2,\\}\\'"
+                                           (buffer-substring-no-properties
+                                            start end)))))))))
      results)))
+
+(defun notmuch-custom-message-warning-face-setup ()
+  "Keep the draft's text faces when Flycheck reports a warning."
+  (face-remap-set-base 'flycheck-warning nil))
 
 (defun notmuch-custom--vale-ignore-non-authored-text
     (original-function alert buffer)
@@ -567,12 +584,20 @@ ORIGINAL-FUNCTION applies Vale's other exclusion rules in BUFFER."
     (advice-add 'flycheck-languagetool--check-all :filter-return
                 #'notmuch-custom--filter-languagetool-results)))
 
+(defun notmuch-custom--vale-buffer-text (original)
+  "Give Vale full-buffer line numbers even when a draft hides its headers."
+  (if (derived-mode-p 'notmuch-message-mode)
+      (save-restriction
+        (widen)
+        (notmuch-custom--flycheck-filter-buffer-text (funcall original)))
+    (funcall original)))
+
 (defun notmuch-custom--install-vale-filter ()
   "Install Notmuch composition filtering for Vale."
-  (unless (advice-member-p #'notmuch-custom--flycheck-filter-buffer-text
+  (unless (advice-member-p #'notmuch-custom--vale-buffer-text
                            'flycheck-vale--buffer-text)
-    (advice-add 'flycheck-vale--buffer-text :filter-return
-                #'notmuch-custom--flycheck-filter-buffer-text))
+    (advice-add 'flycheck-vale--buffer-text :around
+                #'notmuch-custom--vale-buffer-text))
   (unless (advice-member-p #'notmuch-custom--vale-ignore-non-authored-text
                            'flycheck-vale--ignored-alert-p)
     (advice-add 'flycheck-vale--ignored-alert-p :around
@@ -1355,8 +1380,44 @@ lines at the region boundaries untouched."
           (set-marker start-marker nil)
           (set-marker end-marker nil))))))
 
+(defconst notmuch-custom--list-marker-regexp
+  "[ \t]*\\(?:[0-9]+[.)]\\|[-*+•]\\)[ \t]+")
+
+(defun notmuch-custom-message-fill-paragraph (&optional justify)
+  "Wrap authored prose using the indentation of its first line or list item."
+  (save-excursion
+    (beginning-of-line)
+    (if (or (message-point-in-header-p)
+            (looking-at-p message-cite-prefix-regexp)
+            (looking-at-p paragraph-separate))
+        (message-fill-paragraph justify)
+      (let* ((boundary (concat "^\\(?:" paragraph-separate "\\|"
+                               message-cite-prefix-regexp "\\|"
+                               notmuch-custom--list-marker-regexp "\\)"))
+             (start (cond ((looking-at-p notmuch-custom--list-marker-regexp)
+                           (point))
+                          ((re-search-backward boundary nil t)
+                           (unless (looking-at-p notmuch-custom--list-marker-regexp)
+                             (forward-line 1))
+                           (point))
+                          (t (point-min))))
+             (indent (progn
+                       (goto-char start)
+                       (if (looking-at notmuch-custom--list-marker-regexp)
+                           (progn (goto-char (match-end 0)) (current-column))
+                         (current-indentation))))
+             (fill-prefix (make-string indent ?\s))
+             (adaptive-fill-mode nil))
+        (forward-line 1)
+        (let ((end (if (re-search-forward boundary nil t)
+                       (match-beginning 0)
+                     (point-max))))
+          (fill-region-as-paragraph start end justify)))))
+  t)
+
 (defun notmuch-custom-message-fill-setup ()
-  "Wrap and clean newly inserted Notmuch reply citations."
+  "Set up paragraph filling and cleanup of newly inserted reply citations."
+  (setq-local fill-paragraph-function #'notmuch-custom-message-fill-paragraph)
   (setq-local message-indent-citation-function
               '(message-indent-citation notmuch-custom-fill-cited-text
                 notmuch-custom-truncate-cited-text
@@ -2482,6 +2543,7 @@ Queue a different manual star request if a job is running; never overlap jobs."
   (add-hook 'notmuch-message-mode-hook
             #'notmuch-custom-message-attachment-setup)
   (add-hook 'notmuch-message-mode-hook #'notmuch-custom-message-fill-setup)
+  (add-hook 'notmuch-message-mode-hook #'notmuch-custom-message-warning-face-setup)
   (add-hook 'message-sent-hook
             #'notmuch-custom-imap-update-original-after-send)
   (with-eval-after-load 'flycheck-languagetool
