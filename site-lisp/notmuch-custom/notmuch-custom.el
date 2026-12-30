@@ -2200,8 +2200,13 @@ and tags for messages outside the snapshot are left alone."
           (dolist (batch (seq-partition (cdr change) 100))
             (notmuch-tag (mapconcat #'notmuch-id-to-query batch " or ")
                          (list (car change)) 'omit)))
-        (format "Thunderbird star sync complete: %d folders, %d added, %d removed"
-                (length files) (length add) (length remove))))))
+        (format "Thunderbird star sync complete: %d folders, %d added, %d removed%s"
+                (length files) (length add) (length remove)
+                (if-let* ((skipped (plist-get snapshot :skipped-message-ids))
+                          ((> skipped 0)))
+                    (format "; skipped %d summary rows without a valid Message-ID"
+                            skipped)
+                  ""))))))
 
 ;;; OAuth2 token-store migration
 

@@ -31,6 +31,10 @@
 \geometry{margin=1in}
 % \linespread{1.25}
 \linespread{1.5}
+\setlength{\abovedisplayskip}{\baselineskip}
+\setlength{\belowdisplayskip}{\baselineskip}
+\setlength{\abovedisplayshortskip}{\baselineskip}
+\setlength{\belowdisplayshortskip}{\baselineskip}
 
 %% BibLaTeX
 \usepackage[style=authoryear-comp, backend=biber, natbib=true,
@@ -98,8 +102,13 @@ giveninits=true, uniquename=init, maxcitenames=2, date=year, maxbibnames=99, saf
 % \postauthor{}
 
 \usepackage{enumitem}
-\setlist[enumerate,itemize]{listparindent=\parindent,leftmargin=*}% Indented paragraphs within lists
-\setlength{\itemsep}{0.0pt}
+\setlist[enumerate,itemize]{%
+  listparindent=\parindent,
+  leftmargin=*,
+  topsep=\baselineskip,
+  itemsep=\baselineskip,
+  parsep=\baselineskip
+}% Indented paragraphs within lists
 
 %% Appendix numbering
 \renewcommand{\thetable}{S.\arabic{table}}

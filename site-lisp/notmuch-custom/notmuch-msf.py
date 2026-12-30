@@ -44,6 +44,7 @@ separate operations. Incomplete/aborted transactions reject the entire scan.
         self.atoms = {"a": {}, "c": {}}
         self.rows = {}
         self.tables = {}
+        self.invalid_message_ids = 0
 
     def fail(self, message):
         raise InvalidMSF(f"{message} at byte {self.i}")
@@ -311,7 +312,10 @@ separate operations. Incomplete/aborted transactions reject the entire scan.
             if mid.startswith("<") and mid.endswith(">"):
                 mid = mid[1:-1]
             if not mid or any(c.isspace() or ord(c) < 32 or c in "<>" for c in mid):
-                self.fail("Message has missing or invalid Message-ID")
+                # This row cannot be matched to a Notmuch message. Leave its
+                # existing tag state untouched and continue with valid rows.
+                self.invalid_message_ids += 1
+                continue
             result[mid] = result.get(mid, False) or bool(flags & 0x4)
         return result
 
@@ -325,6 +329,7 @@ def scan(paths, progress=True):
     """Collect an all-or-nothing snapshot. Never infer unstarred from absence."""
     result = {}
     versions = {}
+    skipped_message_ids = 0
     paths = list(dict.fromkeys(Path(p) for p in paths))
     for path in tqdm(paths, desc="Thunderbird summaries", unit="folder", disable=not progress):
         before = fingerprint(path)
@@ -332,7 +337,9 @@ def scan(paths, progress=True):
         if fingerprint(path) != before:
             raise InvalidMSF(f"Summary changed while reading: {path.name}")
         try:
-            flags = Mork(data).parse().flags()
+            summary = Mork(data).parse()
+            flags = summary.flags()
+            skipped_message_ids += summary.invalid_message_ids
         except (ValueError, UnicodeError) as exc:
             raise InvalidMSF(f"{path.name}: {exc}") from exc
         versions[path] = before
@@ -343,7 +350,8 @@ def scan(paths, progress=True):
             raise InvalidMSF(f"Summary changed during scan: {path.name}")
     return {"starred": sorted(mid for mid, value in result.items() if value),
             "unstarred": sorted(mid for mid, value in result.items() if not value),
-            "folders": len(paths)}
+            "folders": len(paths),
+            "skipped_message_ids": skipped_message_ids}
 
 
 def main():
